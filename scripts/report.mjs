@@ -5,8 +5,13 @@
  * 这一步按「渠道 + 关键词黑名单 + 方向排除 + 行业门槛 + 相关度」筛一遍，
  * 输出精简候选表，交给人工/AI 做最终匹配打分。
  *
+ * 默认还会剔除 output/ 下历史「岗位匹配表-*.md」里已经出现过的岗位（按岗位链接
+ * 归一化后比对），避免同一岗位反复出现、反复投。要连投过的也再看，传
+ * --no-exclude-seen。
+ *
  *   node scripts/report.mjs
  *   node scripts/report.mjs --crawled-after 2026-10-14T06:56:57Z
+ *   node scripts/report.mjs --no-exclude-seen
  *
  * 已知限制：BOSS / 猎聘 的结果页都不暴露发布时间，所以不做时效过滤 ——
  * 抓回来的数据里没有发布时间可用，强行过滤只会静默丢掉全部岗位。
@@ -21,10 +26,26 @@ import { readJobs, JOBS_FILE } from './lib/store.mjs';
 const SPEC = {
   '--crawled-after': { value: true,  desc: '只统计这个时间之后抓到的岗位（UTC，带 Z）。jobs.json 只增不删，重跑必带' },
   '--out':           { value: true,  desc: '输出文件名，相对路径落在 output/ 下。默认 候选岗位-YYYYMMDD-HHMMSS.md' },
+  '--no-exclude-seen': { value: false, desc: '不剔除历史「岗位匹配表-*.md」里已出现过的岗位（默认会剔除）' },
   '--help':          { value: false, desc: '显示本说明' },
 };
 const EXAMPLE = `  node scripts/report.mjs
-  node scripts/report.mjs --crawled-after 2026-10-14T06:56:57Z`;
+  node scripts/report.mjs --crawled-after 2026-10-14T06:56:57Z
+  node scripts/report.mjs --no-exclude-seen`;
+
+/**
+ * 岗位 URL → 稳定的「站点:岗位ID」。与 check-links.mjs 用同一套规则。
+ * 猎聘链接带一长串 query 参数（skId/ckId…），同一个岗位每次抓取都不同，
+ * 不归一化的话历史去重会全部失效。
+ */
+function canonicalJobKey(url) {
+  const u = String(url ?? '');
+  const m =
+    u.match(/zhipin\.com\/job_detail\/([\w~-]+)\.html/) ??
+    u.match(/liepin\.com\/(?:job|a)\/(\d+)\.shtml/);
+  if (!m) return null;
+  return `${/zhipin/.test(u) ? 'boss' : 'liepin'}:${m[1]}`;
+}
 
 const { opts, positionals, unknown, missingValue, help } = parseArgs(process.argv.slice(2), SPEC);
 if (help) {
@@ -190,6 +211,47 @@ scored.sort((a, b) => {
   return (a.company ?? '').localeCompare(b.company ?? '', 'zh');
 });
 
+// ── 剔除历史岗位匹配表里已出现过的岗位 ──
+// output/岗位匹配表-*.md 是历次交付物。已经列过的岗位不再进候选表，避免同一个
+// 岗位反复出现、反复投。比对用归一化后的链接键（boss:<id> / liepin:<id>）；
+// 解析不了链接的保留，宁多勿漏。
+// 用户明确要求「连投过的也要再看」时传 --no-exclude-seen。
+let seenTableCount = 0;
+let seenJobCount = 0;
+let excludedSeen = 0;
+if (!opts['no-exclude-seen']) {
+  const outDir = path.join(ROOT, 'output');
+  const seen = new Set();
+  if (fs.existsSync(outDir)) {
+    for (const f of fs.readdirSync(outDir)) {
+      if (!/^岗位匹配表-.*\.md$/.test(f)) continue;
+      seenTableCount++;
+      const md = fs.readFileSync(path.join(outDir, f), 'utf8');
+      for (const m of md.matchAll(/\]\((https?:\/\/[^)\s]+)\)/g)) {
+        const key = canonicalJobKey(m[1]);
+        if (key) seen.add(key);
+      }
+    }
+  }
+  seenJobCount = seen.size;
+  const keep = (job) => {
+    const key = canonicalJobKey(job.url);
+    return !(key && seen.has(key));
+  };
+  for (let i = scored.length - 1; i >= 0; i--) {
+    if (!keep(scored[i])) {
+      scored.splice(i, 1);
+      excludedSeen++;
+    }
+  }
+  for (let i = gatedOut.length - 1; i >= 0; i--) {
+    if (!keep(gatedOut[i])) {
+      gatedOut.splice(i, 1);
+      excludedSeen++;
+    }
+  }
+}
+
 // ── 输出 Markdown ──
 /** 表格单元格转义：`|` 会打断列，换行会打断行 */
 const cell = (v) => String(v ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
@@ -207,8 +269,16 @@ lines.push(
 );
 lines.push(
   `过滤条件：通过汽车行业门槛 且 相关度达标 且 不属于排除方向。` +
-    `原始 ${jobs.length} 条 → 候选 ${scored.length} 条（剔除：非汽车行业 ${dropped.gated}、无关 ${dropped.irrelevant}、排除行业 ${dropped.excluded}、排除方向 ${dropped.excludedRole}）`
+    `原始 ${jobs.length} 条 → 候选 ${scored.length} 条（剔除：非汽车行业 ${dropped.gated}、无关 ${dropped.irrelevant}、排除行业 ${dropped.excluded}、排除方向 ${dropped.excludedRole}` +
+    (opts['no-exclude-seen'] ? '）' : `、历史岗位匹配表已列 ${excludedSeen}）`)
 );
+if (!opts['no-exclude-seen']) {
+  lines.push(
+    seenTableCount
+      ? `历史去重：output/ 下 ${seenTableCount} 份岗位匹配表共 ${seenJobCount} 条岗位链接，本次剔除候选 ${excludedSeen} 条（按岗位链接去重；--no-exclude-seen 可关闭）`
+      : '历史去重：output/ 下暂无岗位匹配表，本次未剔除'
+  );
+}
 lines.push('');
 lines.push(
   `岗位方向排除（按标题/标签）：${roleTerms.length ? roleTerms.join('、') : '无'}`
@@ -273,8 +343,19 @@ if (skippedChannelCount) {
 }
 if (crawledAfterTs !== null) console.log(`  （--crawled-after ${crawledAfter}；启用渠道历史累计 ${allJobs.length} 条）`);
 console.log(
-  `  剔除：非汽车行业 ${dropped.gated}、无关 ${dropped.irrelevant}、排除行业 ${dropped.excluded}、排除方向 ${dropped.excludedRole}`
+  `  剔除：非汽车行业 ${dropped.gated}、无关 ${dropped.irrelevant}、排除行业 ${dropped.excluded}、排除方向 ${dropped.excludedRole}` +
+    (opts['no-exclude-seen'] ? '' : `、历史岗位匹配表已列 ${excludedSeen}`)
 );
+if (!opts['no-exclude-seen']) {
+  console.log(
+    seenTableCount
+      ? `  历史去重：${seenTableCount} 份岗位匹配表（${seenJobCount} 条链接）→ 剔除候选 ${excludedSeen} 条`
+      : '  历史去重：output/ 下暂无岗位匹配表，本次未剔除'
+  );
+  if (scored.length === 0 && excludedSeen > 0) {
+    console.log('  ⚠️ 历史去重后候选为 0：本轮岗位都已出现在历史岗位匹配表中。要完整列表加 --no-exclude-seen');
+  }
+}
 console.log(`  （被行业门槛挡掉的 ${gatedOut.length} 条已**全部**列在报告末尾，务必扫一遍看有没有误杀）`);
 console.log(`  其中外包/驻场：${scored.filter((j) => j.isOutsourcing).length} 条，猎头代招：${scored.filter((j) => j.isHeadhunter).length} 条`);
 console.log(`\n输出：${outPath}`);

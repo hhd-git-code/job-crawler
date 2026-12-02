@@ -101,6 +101,7 @@ node scripts/probe-safari.mjs boss 车载测试 --tab 4 --deep --keep
 
 # 汇总与自检（输出名由 report.mjs 自动带日期+时间，不要用 --out 覆盖）
 node scripts/report.mjs --crawled-after 2026-10-19T01:00:00Z
+node scripts/report.mjs --no-exclude-seen   # 不剔除历史岗位匹配表已列岗位（默认剔除）
 node scripts/check-links.mjs output/岗位匹配表-20261019-153000.md
 ```
 

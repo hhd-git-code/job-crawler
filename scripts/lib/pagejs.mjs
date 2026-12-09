@@ -52,6 +52,54 @@ function bestCardSelector(sels) {
   }
   return best;
 }
+
+/**
+ * 从卡片元素的 React props 里找详情页链接。
+ *
+ * 猎聘新版卡片没有 <a href>，真实链接只存在于 React 组件的 props 中
+ * （实测路径 item.card.job.link）。data-tlg-ext 里的 jobId 不可靠：
+ * 有的岗位是 10 位 ID 的后 8 位，按它拼 /a/{id} 会打开「该页面不存在」。
+ *
+ * 做法：在卡片挂的 fiber/props 上做有界递归，返回第一个匹配 pattern 的字符串。
+ * 跳过 return/child/sibling 等 fiber 指针，避免把整棵 fiber 树走一遍。
+ */
+function findReactLink(el, pattern) {
+  if (!pattern) return '';
+  var keys = Object.keys(el);
+  var root = null;
+  for (var i = 0; i < keys.length; i++) {
+    if (keys[i].indexOf('__reactInternalInstance$') === 0 || keys[i].indexOf('__reactProps$') === 0) {
+      root = el[keys[i]];
+      break;
+    }
+  }
+  if (!root) return '';
+  var re;
+  try { re = new RegExp(pattern); } catch (e) { return ''; }
+  var seen = [];
+  var budget = 800;
+  var found = '';
+  function walk(o, depth) {
+    if (found || !o || depth > 10 || budget <= 0) return;
+    var t = typeof o;
+    if (t === 'string') { if (re.test(o)) found = o; return; }
+    if (t !== 'object') return;
+    for (var s = 0; s < seen.length; s++) if (seen[s] === o) return;
+    if (seen.length >= 400) return;
+    seen.push(o);
+    budget--;
+    if (Object.prototype.toString.call(o) === '[object Array]') {
+      for (var j = 0; j < o.length && j < 40; j++) walk(o[j], depth + 1);
+      return;
+    }
+    for (var k in o) {
+      if (k === 'return' || k === 'child' || k === 'sibling' || k === 'stateNode' || k === '_owner' || k === 'alternate') continue;
+      try { walk(o[k], depth + 1); } catch (e) {}
+    }
+  }
+  walk(root, 0);
+  return found;
+}
 `;
 
 /**
@@ -144,6 +192,8 @@ export function buildExtractExpr(site) {
     cardSelectors: site.cardSelectors ?? [],
     fields: site.fields ?? {},
     linkSelector: site.linkSelector ?? 'a[href]',
+    linkFromReact: site.linkFromReact ?? null,
+    linkFromJson: site.linkFromJson ?? null,
     salaryDecode: site.salaryDecode ?? null,
     textExtract: site.textExtract ?? null,
     excludeFromText: site.excludeFromText ?? [],
@@ -206,6 +256,40 @@ for (var i = 0; i < cards.length && jobs.length < CFG.maxCards; i++) {
   var href = pickAttr(el, [CFG.linkSelector], 'href');
   var url = '';
   if (href) { try { url = new URL(href, location.href).href; } catch (e) { url = href; } }
+
+  // 新版猎聘卡片没有 <a href>，真实详情链接藏在 React props（item.card.job.link），优先取它。
+  if (!url && CFG.linkFromReact) {
+    var reactLink = findReactLink(el, CFG.linkFromReact.match);
+    if (reactLink) url = reactLink;
+  }
+
+  // 最后兜底：从 data-* 的 JSON 里取 id 拼详情页。猎聘的 jobId 可能只是 10 位 ID 的后 8 位，
+  // 拼出来的 /a/{id} 会 404，所以这只是 React props 也取不到时的降级路径。
+  // 配置 linkFromJson 后，从 JSON 取 id 并按模板拼详情页 URL。
+  if (!url && CFG.linkFromJson) {
+    var lj = CFG.linkFromJson;
+    var holder = null;
+    if (lj.selector) {
+      holder = el.querySelector(lj.selector);
+      if (!holder && el.matches && el.matches(lj.selector)) holder = el;
+    } else {
+      holder = el;
+    }
+    if (holder) {
+      var attrVal = holder.getAttribute(lj.attr);
+      var jobId = '';
+      if (attrVal) {
+        // 猎聘把 data-tlg-ext 的值做成了 percent-encoded JSON（%7B%22jobId%22...），
+        // 直接 JSON.parse 会失败，先解码再解析。
+        var jsonText = attrVal;
+        if (jsonText.indexOf('%') === 0) {
+          try { jsonText = decodeURIComponent(jsonText); } catch (e) { jsonText = attrVal; }
+        }
+        try { var obj = JSON.parse(jsonText); jobId = obj[lj.field]; } catch (e) { jobId = ''; }
+      }
+      if (jobId) url = String(lj.urlTemplate).replace('{id}', encodeURIComponent(jobId));
+    }
+  }
 
   var job = {
     title: titleRaw,

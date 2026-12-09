@@ -72,19 +72,30 @@
         "texts": ["安全中心"]
       },
 
-      "_cardNote": "2026-10-14 Safari 实测：新版猎聘的类名变成了驼峰式 .jobCardPcContainer（旧版是 kebab 的 .job-card-pc-container）。大部分局部类名是每次构建都变的哈希（如 _40108qjbMk），只能用语义类名和结构选择器。注意 data-tlg-elem-id 这个属性卡片和内层 a 上都有，拿它当选择器会把每条岗位数成两条。",
-      "cardSelectors": [".jobCardPcContainer"],
+      "_cardNote": "2026-12-09 Safari 实测：猎聘又改回 kebab-case。结果卡片是 div.job-list-item > div.job-card-pc-container.search-job-card。旧的驼峰 .jobCardPcContainer 已 0 命中（2026-12 整站抓取失败的根因）。局部类名仍是构建哈希（如 _40108QPfQx），只能用语义类名。",
+      "cardSelectors": [".job-list-item", ".job-card-pc-container", ".search-job-card"],
 
       "fields": {
-        "_note": "卡片结构：div.jobCardPcContainer > a[data-nick=job-detail-job-info] > (div > [div.jobTitleBox > div[title] + div>span.ellipsis-1] + span←薪资) + (div > span←经验/学历)；公司名在 .companyName（在 a 外面）",
-        "title": [".jobTitleBox div[title]", ".jobTitleBox .ellipsis-1"],
-        "salary": ["a[data-nick='job-detail-job-info'] > div:first-child > span", ".jobTitleBox + span"],
-        "company": [".companyName"],
-        "area": [".jobTitleBox span.ellipsis-1", ".jobTitleBox div:nth-child(2) span"],
-        "tags": ["a[data-nick='job-detail-job-info'] > div:nth-child(2) > span"],
+        "_note": "实测结构：div.job-list-item > div.job-card-pc-container.search-job-card > (div.search-job-card-title > div.search-job-card-name > span.search-job-card-name-text[title] + span.search-job-card-salary) + div.search-job-card-tags > span.search-job-card-tag + div.search-job-card-company > (span.search-job-card-comp-name + span.search-job-card-location)。新版卡片没有招聘者栏，也没有 <a href>。",
+        "title": [".search-job-card-name-text", ".search-job-card-name"],
+        "salary": [".search-job-card-salary"],
+        "company": [".search-job-card-comp-name"],
+        "area": [".search-job-card-location"],
+        "tags": [".search-job-card-tag"],
         "recruiter": [".recruiterName", ".recruiter-info-box"]
       },
       "linkSelector": "a[data-nick='job-detail-job-info']",
+      "_linkFromReactNote": "2026-12-09 实测：新版卡片没有 <a href>，但卡片元素挂的 React props 里有真实详情链接 item.card.job.link，形如 https://www.liepin.com/job/1987206339.shtml 或 https://www.liepin.com/a/82038185.shtml。这是唯一可靠的链接来源：data-tlg-ext 的 jobId 有时只是 10 位 ID 的后 8 位（87206339 对应 1987206339），按它拼 /a/{id} 会打开「该页面不存在」。",
+      "linkFromReact": {
+        "match": "https?://www\\.liepin\\.com/(?:job|a)/\\d+\\.shtml"
+      },
+      "_linkFromJsonNote": "降级兜底，仅当 linkSelector 和 React props 都取不到链接时使用。data-tlg-ext 的 jobId 拼成 /a/{id} 有时候会 404（jobId 是短 ID），不要把它当主路径。",
+      "linkFromJson": {
+        "selector": "[data-tlg-ext]",
+        "attr": "data-tlg-ext",
+        "field": "jobId",
+        "urlTemplate": "https://www.liepin.com/a/{id}.shtml"
+      },
 
       "_excludeFromTextNote": "招聘者那一栏每张卡都有，里面写着「谷女士·猎头顾问」。不剔掉的话 outsourcing 的「猎头」关键词会把一大片岗位误标成外包。招聘者是不是猎头单独用 isHeadhunter 标。",
       "excludeFromText": [".recruiter-info-box", ".jobCardRightBox"],
@@ -97,7 +108,7 @@
       },
 
       "pagination": {
-        "_note": "猎聘是传统分页（有页码），不是无限滚动，所以不滚动。翻页参数尚未打通 —— 目前每个关键词只取第一页。要做全量得先摸清猎聘的分页 URL/点击方式，别用猜的。",
+        "_note": "2026-12-09 实测：新版猎聘是左侧列表 + 右侧详情分栏页，首屏约 42 条；window 滚动不会加载更多（列表可能是内部滚动或分页），目前仍只取首屏。翻页方式尚未摸清，别猜。",
         "mode": "none",
         "maxCards": 60
       },

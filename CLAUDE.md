@@ -103,6 +103,7 @@ node scripts/probe-safari.mjs boss 车载测试 --tab 4 --deep --keep
 # 汇总与自检（输出名由 report.mjs 自动带日期+时间，不要用 --out 覆盖）
 node scripts/report.mjs --crawled-after 2026-10-19T01:00:00Z
 node scripts/report.mjs --no-exclude-seen   # 不剔除历史岗位匹配表已列岗位（默认剔除）
+node scripts/fill-links.mjs output/岗位匹配表-20261019-153000.md output/候选岗位-20261019-150000.md
 node scripts/check-links.mjs output/岗位匹配表-20261019-153000.md
 ```
 
@@ -125,7 +126,8 @@ config/
 scripts/
 ├── safari-crawl.mjs    # Safari 主流程 ★
 ├── probe-safari.mjs    # 探页面结构，出选择器体检报告
-├── report.mjs          # 过滤 + 成候选表
+├── report.mjs          # 过滤 + 成候选表（完整表 + 精简表）
+├── fill-links.mjs      # 交付物链接占位符回填：{{C12}} / {{A7}} → 真实链接
 ├── check-links.mjs     # 交付物链接自检：逐条回查 jobs.json
 └── lib/
     ├── common.mjs      # 路径 / 配置 / 参数解析 / 延迟 / URL / 外包打标
@@ -135,8 +137,9 @@ scripts/
     └── store.mjs       # jobs.json 读写 + 去重合并
 data/jobs.json          # 累加的历史岗位库（gitignore，不入库）
 output/
-├── 候选岗位-YYYYMMDD-HHMMSS.md   # 自动过滤后的候选表（中间产物）
-└── 岗位匹配表-YYYYMMDD-HHMMSS.md # 最终交付物
+├── 候选岗位-YYYYMMDD-HHMMSS.md        # 自动过滤后的完整候选表（带链接，给 fill-links 用）
+├── 候选岗位-YYYYMMDD-HHMMSS-精简.md   # 去掉链接列，打分读这份（300+ 条也不会超 Read 上限）
+└── 岗位匹配表-YYYYMMDD-HHMMSS.md      # 最终交付物
 ```
 
 ## 约定
@@ -146,6 +149,8 @@ output/
 - **`lib/common.mjs` 不许 import 任何浏览器模块**；共用逻辑一律放这里。
 - 拼搜索 URL 用 `buildSearchUrl()`，不要手拼 `.replace('{kw}', ...)`。
 - **跑哪些站由 `activeSites` 决定**，不要再引入第二处开关。
+- **交付物链接不手抄**：候选表的编号是 C1… / A1…，交付物里写 `[详情]({{C12}})`，
+  写完跑 `fill-links.mjs` 回填、再跑 `check-links.mjs`。链接带长 query，手抄必错。
 - 提取逻辑用宽松启发式，宁可多抓不可漏抓，清洗交给下游。
 - 抓到的字段一律为字符串，缺失填空字符串 `''`，不用 `null`。
 - 文件名用中文或 kebab-case，不混用。

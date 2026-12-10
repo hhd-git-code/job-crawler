@@ -256,34 +256,27 @@ if (!opts['no-exclude-seen']) {
 /** 表格单元格转义：`|` 会打断列，换行会打断行 */
 const cell = (v) => String(v ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 
-const lines = [];
-lines.push('# 候选岗位（自动过滤后）');
-lines.push('');
-lines.push(`生成时间：${new Date().toLocaleString('zh-CN')}`);
 const activeSiteNames = [...activeSites].map((k) => sitesCfg.sites?.[k]?.name ?? k);
-lines.push(
+// 完整表和精简版共用这一段头部，避免两边的统计口径对不上
+const headerLines = [
+  `生成时间：${new Date().toLocaleString('zh-CN')}`,
   `抓取渠道：${activeSiteNames.join(' / ')}` +
     (skippedChannelCount
       ? `（已跳过未启用渠道历史记录 ${skippedChannelCount} 条：${Object.entries(skippedBySite).map(([k, v]) => `${k} ${v}`).join('、')}）`
-      : '')
-);
-lines.push(
+      : ''),
   `过滤条件：通过汽车行业门槛 且 相关度达标 且 不属于排除方向。` +
     `原始 ${jobs.length} 条 → 候选 ${scored.length} 条（剔除：非汽车行业 ${dropped.gated}、无关 ${dropped.irrelevant}、排除行业 ${dropped.excluded}、排除方向 ${dropped.excludedRole}` +
-    (opts['no-exclude-seen'] ? '）' : `、历史岗位匹配表已列 ${excludedSeen}）`)
-);
-if (!opts['no-exclude-seen']) {
-  lines.push(
-    seenTableCount
-      ? `历史去重：output/ 下 ${seenTableCount} 份岗位匹配表共 ${seenJobCount} 条岗位链接，本次剔除候选 ${excludedSeen} 条（按岗位链接去重；--no-exclude-seen 可关闭）`
-      : '历史去重：output/ 下暂无岗位匹配表，本次未剔除'
-  );
-}
-lines.push('');
-lines.push(
-  `岗位方向排除（按标题/标签）：${roleTerms.length ? roleTerms.join('、') : '无'}`
-);
-lines.push('');
+    (opts['no-exclude-seen'] ? '）' : `、历史岗位匹配表已列 ${excludedSeen}）`),
+  ...(!opts['no-exclude-seen']
+    ? [
+        seenTableCount
+          ? `历史去重：output/ 下 ${seenTableCount} 份岗位匹配表共 ${seenJobCount} 条岗位链接，本次剔除候选 ${excludedSeen} 条（按岗位链接去重；--no-exclude-seen 可关闭）`
+          : '历史去重：output/ 下暂无岗位匹配表，本次未剔除',
+      ]
+    : []),
+  `岗位方向排除（按标题/标签）：${roleTerms.length ? roleTerms.join('、') : '无'}`,
+];
+const lines = ['# 候选岗位（自动过滤后）', '', ...headerLines, ''];
 // 「外包」和「猎头代招」是两回事：外包 = 不是甲方编制；猎头代招 = 多过一层、反馈慢。
 lines.push('| # | 相关度 | 岗位 | 公司 | 薪资 | 地区 | 经验 | 学历 | 外包 | 猎头 | 来源 | 链接 |');
 lines.push('|---|---|---|---|---|---|---|---|---|---|---|---|');
@@ -335,6 +328,49 @@ const outPath = path.isAbsolute(outName) ? outName : path.join(ROOT, 'output', o
 fs.mkdirSync(path.dirname(outPath), { recursive: true });
 fs.writeFileSync(outPath, lines.join('\n'), 'utf8');
 
+// ── 精简版：去掉链接列，供 Step 5 逐条打分 ──
+// 完整表的链接列带猎聘的长 query，300+ 候选时整份文件会超过单次 Read 上限
+// （实测 862 行 / 208KB 直接报「超过 25000 token」）。精简版只留打分需要的字段；
+// 交付物里的链接用 {{C12}} / {{A7}} 占位，最后交给 fill-links.mjs 回填，不手抄。
+const outBase = outPath.replace(/\.md$/i, '');
+const compactPath = `${outBase}-精简.md`;
+const compact = [];
+compact.push('# 候选岗位（精简版，供逐条打分）', '');
+compact.push(...headerLines);
+compact.push('');
+compact.push(
+  '> 编号 C1、C2… 对应候选表，A1、A2… 对应附录。交付物里的链接写 `[详情]({{C12}})`，' +
+    '写完跑 `node scripts/fill-links.mjs <交付物> <完整候选表>` 回填 —— 不要手抄链接。'
+);
+compact.push('');
+compact.push('| # | 相关度 | 岗位 | 公司 | 薪资 | 地区 | 经验 | 学历 | 标记 | 来源 | 链接 |');
+compact.push('|---|---|---|---|---|---|---|---|---|---|---|');
+scored.forEach((j, i) => {
+  const mark = [j.isOutsourcing ? '外包' : '', j.isHeadhunter ? '猎头' : ''].filter(Boolean).join('·') || '—';
+  compact.push(
+    `| C${i + 1} | ${j._score} | ${cell(j.title || '—')} | ${cell(j.company || '—')} | ${cell(j.salary || '—')} | ` +
+      `${cell(j.area || j.city || '—')} | ${cell(j.experience || '—')} | ${cell(j.degree || '—')} | ` +
+      `${mark} | ${cell(j.siteName)} | ${j.url ? '有' : '—'} |`
+  );
+});
+compact.push('');
+compact.push('---', '');
+compact.push(`## 附：被行业门槛挡掉的岗位（${gatedOut.length} 条，全部列出，仅供参考）`, '');
+compact.push(
+  '这些岗位没有任何汽车相关的词，大概率不相关。列出来是防止误杀——如果里面有你想要的，说明门槛该放宽。' +
+    '从附录捞回的岗位，交付物里用 `{{A7}}` 占位（编号以本表为准）。'
+);
+compact.push('');
+compact.push('| # | 岗位 | 公司 | 薪资 | 地区 | 链接 |');
+compact.push('|---|---|---|---|---|---|');
+gatedOut.forEach((j, i) => {
+  compact.push(
+    `| A${i + 1} | ${cell(j.title || '—')} | ${cell(j.company || '—')} | ${cell(j.salary || '—')} | ` +
+      `${cell(j.area || '—')} | ${j.url ? '有' : '—'} |`
+  );
+});
+fs.writeFileSync(compactPath, compact.join('\n'), 'utf8');
+
 // ── 控制台摘要 ──
 console.log(`原始 ${jobs.length} 条 → 候选 ${scored.length} 条`);
 console.log(`  渠道：${activeSiteNames.join(' / ')}`);
@@ -359,6 +395,7 @@ if (!opts['no-exclude-seen']) {
 console.log(`  （被行业门槛挡掉的 ${gatedOut.length} 条已**全部**列在报告末尾，务必扫一遍看有没有误杀）`);
 console.log(`  其中外包/驻场：${scored.filter((j) => j.isOutsourcing).length} 条，猎头代招：${scored.filter((j) => j.isHeadhunter).length} 条`);
 console.log(`\n输出：${outPath}`);
+console.log(`精简版：${compactPath}（打分读这份；链接用 {{C#}} / {{A#}} 占位，交付前跑 fill-links.mjs 回填）`);
 
 const bySite = {};
 for (const j of scored) bySite[j.siteName] = (bySite[j.siteName] ?? 0) + 1;
